@@ -94,43 +94,43 @@ contract SweepHandler is Test {
     }
 }
 
-/// @dev Exercise changing sweep authority against the original bytecode and a live claim record.
+/// @dev Exercise changing sweep authority while a real claim, proven on the fixture tree, is on record.
 /// forge-config: default.invariant.runs = 128
 contract SweepInvariantTest is DropFixture {
     SweepHandler private handler;
 
     function setUp() public override {
+        super.setUp();
         vm.warp(UNLOCK_AT);
-        drop = new TimeLockMerkleDropH24();
         vm.prank(alice);
-        drop.claim(type(uint256).max, PRODUCTION_ROOT, _noProof());
-        handler = new SweepHandler(drop, EXPIRES_AT, [OWNER, alice, bob]);
+        treeDrop.claim(type(uint256).max, leaves[0], _proof(0));
+        handler = new SweepHandler(treeDrop, EXPIRES_AT, [OWNER, alice, bob]);
         handler.deposit(1 wei);
         targetContract(address(handler));
     }
 
     function invariant_OnlyAcceptedTransfersChangeSweepAuthority() public view {
-        assertEq(drop.owner(), handler.current());
-        assertEq(drop.pendingOwner(), handler.pending());
-        assertEq(drop.LAUNCH_OWNER(), OWNER);
+        assertEq(treeDrop.owner(), handler.current());
+        assertEq(treeDrop.pendingOwner(), handler.pending());
+        assertEq(treeDrop.LAUNCH_OWNER(), OWNER);
     }
 
     function invariant_EveryWeiIsHeldOrPaidToTheChosenRecipient() public view {
         assertEq(OWNER.balance, handler.payouts(OWNER));
         assertEq(alice.balance, handler.payouts(alice));
         assertEq(bob.balance, handler.payouts(bob));
-        assertEq(address(drop).balance, handler.held());
-        assertEq(address(drop).balance + OWNER.balance + alice.balance + bob.balance, handler.deposited());
-        if (block.timestamp < EXPIRES_AT) assertEq(address(drop).balance, handler.deposited());
+        assertEq(address(treeDrop).balance, handler.held());
+        assertEq(address(treeDrop).balance + OWNER.balance + alice.balance + bob.balance, handler.deposited());
+        if (block.timestamp < EXPIRES_AT) assertEq(address(treeDrop).balance, handler.deposited());
     }
 
     function invariant_HandoversAndSweepsPreserveClaims() public view {
-        assertEq(drop.totalSupply(), 0);
-        assertEq(drop.MERKLE_ROOT(), PRODUCTION_ROOT);
-        assertTrue(drop.isClaimed(type(uint256).max));
-        (address claimant, bytes32 leaf, uint64 at) = drop.claimRecord(type(uint256).max);
+        assertEq(treeDrop.totalSupply(), 0);
+        assertEq(treeDrop.MERKLE_ROOT(), treeRoot);
+        assertTrue(treeDrop.isClaimed(type(uint256).max));
+        (address claimant, bytes32 leaf, uint64 at) = treeDrop.claimRecord(type(uint256).max);
         assertEq(claimant, alice);
-        assertEq(leaf, PRODUCTION_ROOT);
+        assertEq(leaf, leaves[0]);
         assertEq(at, UNLOCK_AT);
     }
 
@@ -141,8 +141,8 @@ contract SweepInvariantTest is DropFixture {
         handler.deposit(1 wei);
         uint256 expected = bob.balance + handler.held();
         vm.prank(handler.current());
-        drop.sweepAfterExpiry(payable(bob));
+        treeDrop.sweepAfterExpiry(payable(bob));
         assertEq(bob.balance, expected);
-        assertEq(address(drop).balance, 0);
+        assertEq(address(treeDrop).balance, 0);
     }
 }

@@ -25,80 +25,96 @@ contract DropLifecycleTest is DropFixture, WalletGas {
         super.setUp();
     }
 
+    /// @dev Spread the fixture's leaves over any index, so neighbouring slots hold different leaves.
+    function _leafFor(uint256 index) private view returns (bytes32 leaf, bytes32[] memory proof) {
+        uint256 position = index % LEAF_COUNT;
+        return (leaves[position], _proof(position));
+    }
+
     function _assertRecord(uint256 index, address who, uint256 at) private view {
-        (address claimant, bytes32 leaf, uint64 claimedAt) = drop.claimRecord(index);
-        assertEq(drop.isClaimed(index), at != 0);
+        (address claimant, bytes32 leaf, uint64 claimedAt) = treeDrop.claimRecord(index);
+        assertEq(treeDrop.isClaimed(index), at != 0);
         assertEq(claimant, who);
-        assertEq(leaf, at == 0 ? bytes32(0) : PRODUCTION_ROOT);
+        assertEq(leaf, at == 0 ? bytes32(0) : leaves[index % LEAF_COUNT]);
         assertEq(claimedAt, at);
     }
 
-    // The empty path at the root is a known verification vector for the unchanged deployment.
-    // Multi-level proofs use the fixture's separate test tree.
     function _recordClaim(uint256 index, address who, uint64 at) private {
+        (bytes32 leaf, bytes32[] memory proof) = _leafFor(index);
         vm.recordLogs();
         vm.prank(who, OWNER);
-        drop.claim(index, PRODUCTION_ROOT, _noProof());
+        treeDrop.claim(index, leaf, proof);
         Vm.Log[] memory logs = vm.getRecordedLogs();
         assertEq(logs.length, 1);
-        assertEq(logs[0].emitter, address(drop));
+        assertEq(logs[0].emitter, address(treeDrop));
         assertEq(logs[0].topics.length, 4);
         assertEq(logs[0].topics[0], keccak256("DropClaimed(uint8,uint256,address,bytes32,uint64)"));
         assertEq(logs[0].topics[1], bytes32(uint256(24)));
         assertEq(logs[0].topics[2], bytes32(index));
         assertEq(logs[0].topics[3], bytes32(uint256(uint160(who))));
-        assertEq(logs[0].data, abi.encode(PRODUCTION_ROOT, at));
+        assertEq(logs[0].data, abi.encode(leaf, at));
         _assertRecord(index, who, at);
     }
 
+    /// @dev The root is public, so it must not work as a leaf, with no path or with a made-up one.
+    function _assertRootIsNotClaimable(TimeLockMerkleDropH24 target, uint256 index) private {
+        bytes32 root = target.MERKLE_ROOT();
+        bytes32[] memory extra = new bytes32[](1);
+        extra[0] = root;
+        assertFalse(target.verifyLeaf(root, extra));
+        vm.expectRevert(TimeLockMerkleDropH24.InvalidProof.selector);
+        target.claim(index, root, extra);
+        vm.expectRevert(TimeLockMerkleDropH24.InvalidProof.selector);
+        target.claim(index, root, _noProof());
+        assertFalse(target.isClaimed(index));
+    }
+
     function test_FundedDropAcrossBothWindowEdges() public {
-        payable(address(drop)).transfer(1 ether);
-        assertEq(drop.symbol(), "TLMD24");
-        assertEq(drop.EXPIRES_AT() - drop.UNLOCK_AT(), 86_400);
-        assertFalse(drop.isWindowOpen());
-        assertTrue(drop.verifyLeaf(PRODUCTION_ROOT, _noProof()));
+        (bytes32 leaf, bytes32[] memory proof) = _leafFor(255);
+        payable(address(treeDrop)).transfer(1 ether);
+        assertEq(treeDrop.symbol(), "TLMD24");
+        assertEq(treeDrop.EXPIRES_AT() - treeDrop.UNLOCK_AT(), 86_400);
+        assertFalse(treeDrop.isWindowOpen());
+        assertTrue(treeDrop.verifyLeaf(leaf, proof));
         vm.expectRevert(TimeLockMerkleDropH24.NotYetUnlocked.selector);
-        drop.claim(255, PRODUCTION_ROOT, _noProof());
+        treeDrop.claim(255, leaf, proof);
         _assertRecord(255, address(0), 0);
 
         vm.warp(UNLOCK_AT);
-        assertTrue(drop.isWindowOpen());
-        // Even when the input equals the root, the verifier has to consume the entire path.
-        bytes32[] memory extra = new bytes32[](1);
-        extra[0] = PRODUCTION_ROOT;
-        assertFalse(drop.verifyLeaf(PRODUCTION_ROOT, extra));
-        vm.expectRevert(TimeLockMerkleDropH24.InvalidProof.selector);
-        drop.claim(255, PRODUCTION_ROOT, extra);
+        assertTrue(treeDrop.isWindowOpen());
+        _assertRootIsNotClaimable(drop, 255);
+        _assertRootIsNotClaimable(treeDrop, 255);
         _assertRecord(255, address(0), 0);
         _recordClaim(255, alice, uint64(UNLOCK_AT));
 
         vm.warp(EXPIRES_AT - 1);
-        assertTrue(drop.isWindowOpen());
+        assertTrue(treeDrop.isWindowOpen());
         vm.expectRevert(TimeLockMerkleDropH24.AlreadyClaimed.selector);
         vm.prank(bob);
-        drop.claim(255, bytes32(0), _noProof());
+        treeDrop.claim(255, bytes32(0), _noProof());
         _recordClaim(256, bob, uint64(EXPIRES_AT - 1));
         vm.expectRevert(TimeLockMerkleDropH24.NotYetExpired.selector);
         vm.prank(OWNER);
-        drop.sweepAfterExpiry(payable(alice));
-        assertEq(address(drop).balance, 1 ether);
+        treeDrop.sweepAfterExpiry(payable(alice));
+        assertEq(address(treeDrop).balance, 1 ether);
 
         vm.warp(EXPIRES_AT);
-        assertFalse(drop.isWindowOpen());
+        assertFalse(treeDrop.isWindowOpen());
         vm.expectRevert(TimeLockMerkleDropH24.DropExpired.selector);
-        drop.claim(255, bytes32(0), _noProof());
+        treeDrop.claim(255, bytes32(0), _noProof());
+        (leaf, proof) = _leafFor(257);
         vm.expectRevert(TimeLockMerkleDropH24.DropExpired.selector);
-        drop.claim(257, PRODUCTION_ROOT, _noProof());
+        treeDrop.claim(257, leaf, proof);
         vm.expectRevert(abi.encodeWithSelector(Ownable.OwnableUnauthorizedAccount.selector, bob));
         vm.prank(bob, OWNER);
-        drop.sweepAfterExpiry(payable(bob));
+        treeDrop.sweepAfterExpiry(payable(bob));
         vm.prank(OWNER);
-        drop.sweepAfterExpiry(payable(alice));
+        treeDrop.sweepAfterExpiry(payable(alice));
 
         assertEq(alice.balance, 1 ether);
         assertEq(bob.balance, 0);
-        assertEq(address(drop).balance, 0);
-        assertEq(drop.totalSupply(), 0);
+        assertEq(address(treeDrop).balance, 0);
+        assertEq(treeDrop.totalSupply(), 0);
         _assertRecord(255, alice, UNLOCK_AT);
         _assertRecord(256, bob, EXPIRES_AT - 1);
         _assertRecord(257, address(0), 0);
@@ -106,7 +122,7 @@ contract DropLifecycleTest is DropFixture, WalletGas {
 
     function _expectUnsupported(bytes memory data) private {
         vm.prank(OWNER);
-        (bool ok,) = address(drop).call(data);
+        (bool ok,) = address(treeDrop).call(data);
         assertFalse(ok, "unexpected privileged entry point");
     }
 
@@ -114,11 +130,11 @@ contract DropLifecycleTest is DropFixture, WalletGas {
         vm.warp(UNLOCK_AT);
         _expectUnsupported(abi.encodeWithSignature("pause()"));
         _expectUnsupported(abi.encodeWithSignature("mint(address,uint256)", alice, 1));
-        _expectUnsupported(abi.encodeWithSignature("upgradeTo(address)", address(treeDrop)));
-        _expectUnsupported(abi.encodeWithSignature("upgradeToAndCall(address,bytes)", address(treeDrop), bytes("")));
-        assertEq(drop.totalSupply(), 0);
-        assertEq(drop.MERKLE_ROOT(), PRODUCTION_ROOT);
-        assertTrue(drop.isWindowOpen());
+        _expectUnsupported(abi.encodeWithSignature("upgradeTo(address)", address(drop)));
+        _expectUnsupported(abi.encodeWithSignature("upgradeToAndCall(address,bytes)", address(drop), bytes("")));
+        assertEq(treeDrop.totalSupply(), 0);
+        assertEq(treeDrop.MERKLE_ROOT(), treeRoot);
+        assertTrue(treeDrop.isWindowOpen());
         _recordClaim(0, alice, uint64(UNLOCK_AT));
     }
 
@@ -161,17 +177,19 @@ contract DropLifecycleTest is DropFixture, WalletGas {
     function testFuzz_OneBitApartIndicesRetainDistinctRecords(uint256 index, uint8 bit, uint256 timeSeed) public {
         uint256 other = index ^ (uint256(1) << bit);
         uint256 when = bound(timeSeed, UNLOCK_AT, EXPIRES_AT - 2);
+        (bytes32 leaf, bytes32[] memory proof) = _leafFor(index);
+        (bytes32 otherLeaf, bytes32[] memory otherProof) = _leafFor(other);
         vm.warp(when);
         vm.prank(alice);
-        drop.claim(index, PRODUCTION_ROOT, _noProof());
+        treeDrop.claim(index, leaf, proof);
         _assertRecord(other, address(0), 0);
 
         vm.warp(when + 1);
         vm.prank(bob);
-        drop.claim(other, PRODUCTION_ROOT, _noProof());
+        treeDrop.claim(other, otherLeaf, otherProof);
         vm.expectRevert(TimeLockMerkleDropH24.AlreadyClaimed.selector);
         vm.prank(bob);
-        drop.claim(index, PRODUCTION_ROOT, _noProof());
+        treeDrop.claim(index, leaf, proof);
         _assertRecord(index, alice, when);
         _assertRecord(other, bob, when + 1);
     }
@@ -209,7 +227,6 @@ contract DropLifecycleTest is DropFixture, WalletGas {
         vm.deal(alice, 1 ether);
         assertSameAtWalletGas(alice, address(drop), 1 ether, "");
         vm.warp(UNLOCK_AT);
-        assertSameAtWalletGas(alice, address(drop), abi.encodeCall(drop.claim, (0, PRODUCTION_ROOT, _noProof())));
         assertSameAtWalletGas(alice, address(treeDrop), abi.encodeCall(treeDrop.claim, (1, leaves[1], _proof(1))));
     }
 
