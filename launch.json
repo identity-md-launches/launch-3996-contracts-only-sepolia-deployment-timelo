@@ -1,0 +1,10 @@
+{
+  "kind": "evm_contracts",
+  "contracts": [
+    {
+      "contract": "TimeLockMerkleDropH24",
+      "constructorArgs": []
+    }
+  ],
+  "notes": "TimeLockMerkleDropH24 (TLMD24) records Hour 24 Merkle claims on Sepolia without minting tokens or charging fees. Claims open at 17:00 UTC on 31 December 2026 and close at 17:00 UTC on 1 January 2027. The constructor sets the initial owner to LAUNCH_OWNER. From expiry onward, only the owner can sweep the vault's ETH balance."
+}
