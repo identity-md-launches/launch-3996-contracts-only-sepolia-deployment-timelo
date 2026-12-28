@@ -6,5 +6,5 @@
       "constructorArgs": []
     }
   ],
-  "notes": "TimeLockMerkleDropH24 (TLMD24) records Hour 24 Merkle claims on Sepolia without minting tokens or charging fees. Claims open at 17:00 UTC on 31 December 2026 and close at 17:00 UTC on 1 January 2027. The constructor sets the initial owner to LAUNCH_OWNER. From expiry onward, only the owner can sweep the vault's ETH balance."
+  "notes": "TimeLockMerkleDropH24 (TLMD24) records Hour 24 Merkle claims on Sepolia without minting tokens or charging fees. Claims open at 17:00 UTC on 31 December 2026 and close at 17:00 UTC on 1 January 2027. The constructor takes no arguments and sets the initial owner to the constant LAUNCH_OWNER, the launch owner 0x293a101C65A367263141E0F354f1c6fCD190CEf3, never the factory. From expiry onward, only the owner can sweep the vault's ETH balance. Ownership moves in two steps and cannot be renounced. A claim needs a non-empty proof against the fixed Merkle root."
 }
