@@ -88,6 +88,24 @@ contract DropHandler is Test {
         } catch {}
     }
 
+    /// The root is public: offered as a leaf with an empty proof it must never record a claim.
+    function claimWithRootAndNoProof(uint256 indexSeed, address caller) external {
+        uint256 index = bound(indexSeed, 0, 23) * 97;
+        bytes4 expected = block.timestamp < UNLOCK_AT
+            ? TimeLockMerkleDropH24.NotYetUnlocked.selector
+            : block.timestamp >= EXPIRES_AT
+                ? TimeLockMerkleDropH24.DropExpired.selector
+                : modelClaimed[index]
+                    ? TimeLockMerkleDropH24.AlreadyClaimed.selector
+                    : TimeLockMerkleDropH24.InvalidProof.selector;
+        vm.prank(caller);
+        try drop.claim(index, drop.MERKLE_ROOT(), new bytes32[](0)) {
+            ++mismatches;
+        } catch (bytes memory reason) {
+            if (bytes4(reason) != expected) ++mismatches;
+        }
+    }
+
     function deposit(uint256 amount) external {
         amount = bound(amount, 0, 10 ether);
         vm.deal(address(this), amount);

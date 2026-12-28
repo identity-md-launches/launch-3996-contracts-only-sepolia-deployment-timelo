@@ -82,7 +82,7 @@ contract TimeLockMerkleDropH24 is Ownable2Step, ReentrancyGuard {
     error DropExpired();
     /// @notice The index already has a recorded claim.
     error AlreadyClaimed();
-    /// @notice The leaf and proof do not resolve to `MERKLE_ROOT`.
+    /// @notice The leaf and proof do not resolve to `MERKLE_ROOT`, or the proof is empty.
     error InvalidProof();
     /// @notice The sweep was called while `block.timestamp < EXPIRES_AT`.
     error NotYetExpired();
@@ -113,14 +113,18 @@ contract TimeLockMerkleDropH24 is Ownable2Step, ReentrancyGuard {
     /// @dev Checks run in this order: unlock time, expiry, duplicate index, proof. The caller is
     /// recorded as the claimant. The leaf is taken as given and is not bound on chain to `index` or
     /// to the caller; see the README for what that means for whoever reads the records.
+    /// A proof must have at least one element, so `MERKLE_ROOT` itself is never accepted as a leaf
+    /// and the tree behind the root must have two or more leaves.
     /// @param index Claim slot to mark; each index can be claimed once.
     /// @param leaf Leaf hash to prove.
-    /// @param proof Sibling hashes from the leaf up to the root (sorted-pair hashing).
+    /// @param proof Sibling hashes from the leaf up to the root (sorted-pair hashing); never empty.
     function claim(uint256 index, bytes32 leaf, bytes32[] calldata proof) external {
         if (block.timestamp < UNLOCK_AT) revert NotYetUnlocked();
         if (block.timestamp >= EXPIRES_AT) revert DropExpired();
         if (isClaimed(index)) revert AlreadyClaimed();
-        if (!MerkleProof.verify(proof, MERKLE_ROOT, leaf)) revert InvalidProof();
+        // An empty proof would make `verify` the comparison `leaf == MERKLE_ROOT`, and the root is a
+        // public constant: without this check anyone could take any index knowing nothing of the tree.
+        if (proof.length == 0 || !MerkleProof.verify(proof, MERKLE_ROOT, leaf)) revert InvalidProof();
 
         // Inside the window the timestamp is below EXPIRES_AT, so it always fits in 64 bits.
         // forge-lint: disable-next-line(unsafe-typecast)
@@ -190,6 +194,8 @@ contract TimeLockMerkleDropH24 is Ownable2Step, ReentrancyGuard {
     }
 
     /// @notice Whether `leaf` and `proof` resolve to `MERKLE_ROOT`. Independent of time and of claims.
+    /// @dev Plain `MerkleProof.verify`: it is true for `MERKLE_ROOT` with an empty proof, an input
+    /// `claim` refuses. A true result with a non-empty proof is what `claim` accepts.
     function verifyLeaf(bytes32 leaf, bytes32[] calldata proof) external pure returns (bool) {
         return MerkleProof.verify(proof, MERKLE_ROOT, leaf);
     }

@@ -149,6 +149,8 @@ contract TimeLockMerkleDropH24Test is DropFixture {
     }
 
     /// The production contract verifies against the production root, with the patched one unaffected.
+    /// `verifyLeaf` is the plain `MerkleProof.verify` the brief asks for, so it reports the root with
+    /// an empty proof as resolving; `claim` refuses that input (see test_ClaimRejectsRootWithEmptyProof).
     function test_VerifyLeafUsesProductionRoot() public view {
         assertFalse(drop.verifyLeaf(leaves[0], _proof(0)));
         assertTrue(drop.verifyLeaf(PRODUCTION_ROOT, _noProof()));
@@ -178,9 +180,11 @@ contract TimeLockMerkleDropH24Test is DropFixture {
         assertFalse(randomDrop.verifyLeaf(keccak256(abi.encode(randomLeaves[position])), proof));
 
         vm.warp(UNLOCK_AT);
+        // A one-leaf tree is its own root: the only "proof" is empty, which `claim` refuses.
+        if (proof.length == 0) vm.expectRevert(TimeLockMerkleDropH24.InvalidProof.selector);
         vm.prank(alice);
         randomDrop.claim(position, randomLeaves[position], proof);
-        assertTrue(randomDrop.isClaimed(position));
+        assertEq(randomDrop.isClaimed(position), size > 1);
     }
 
     // ---------------------------------------------------------------------------------------------
@@ -233,22 +237,23 @@ contract TimeLockMerkleDropH24Test is DropFixture {
         assertFalse(treeDrop.isClaimed(0));
     }
 
-    /// The same four boundaries on the contract as it deploys, with the production root.
+    /// The contract as it deploys, with the production root. The root itself is public and is not a
+    /// credential: outside the window it gets the time errors, inside it `InvalidProof`. Valid claims
+    /// against the production root need the requester's leaves, which are not in this repository.
     function test_ProductionRootBoundaries() public {
         vm.warp(UNLOCK_AT - 1);
         vm.expectRevert(TimeLockMerkleDropH24.NotYetUnlocked.selector);
         drop.claim(1, PRODUCTION_ROOT, _noProof());
 
         vm.warp(UNLOCK_AT);
+        vm.expectRevert(TimeLockMerkleDropH24.InvalidProof.selector);
         drop.claim(1, PRODUCTION_ROOT, _noProof());
-        assertTrue(drop.isClaimed(1));
-
-        vm.expectRevert(TimeLockMerkleDropH24.AlreadyClaimed.selector);
-        drop.claim(1, PRODUCTION_ROOT, _noProof());
+        assertFalse(drop.isClaimed(1));
 
         vm.warp(EXPIRES_AT - 1);
+        vm.expectRevert(TimeLockMerkleDropH24.InvalidProof.selector);
         drop.claim(2, PRODUCTION_ROOT, _noProof());
-        assertTrue(drop.isClaimed(2));
+        assertFalse(drop.isClaimed(2));
 
         vm.warp(EXPIRES_AT);
         vm.expectRevert(TimeLockMerkleDropH24.DropExpired.selector);
@@ -546,9 +551,10 @@ contract TimeLockMerkleDropH24Test is DropFixture {
         assertEq(claimant, bob);
     }
 
-    /// Any node of the tree, the root included, verifies as a "leaf" with the rest of its path.
-    /// Readers of the records must check the recorded leaf against the published leaf set.
-    function test_Documented_InnerNodesAndRootVerifyAsLeaves() public {
+    /// An inner node of the tree still passes as a "leaf" with the rest of its path: the contract is
+    /// given a hash, not a leaf encoding, and cannot tell the two apart. Readers of the records must
+    /// check the recorded leaf against the published leaf set. The root with an empty proof is refused.
+    function test_Documented_InnerNodesVerifyAsLeaves() public {
         bytes32 inner = MerkleTreeLib.hashPair(leaves[0], leaves[1]);
         bytes32[] memory full = _proof(0);
         bytes32[] memory rest = new bytes32[](full.length - 1);
@@ -559,9 +565,120 @@ contract TimeLockMerkleDropH24Test is DropFixture {
         assertTrue(treeDrop.verifyLeaf(treeRoot, _noProof()));
 
         vm.warp(UNLOCK_AT);
+        treeDrop.claim(8, inner, rest);
+        (, bytes32 recorded,) = treeDrop.claimRecord(8);
+        assertEq(recorded, inner);
+
+        vm.expectRevert(TimeLockMerkleDropH24.InvalidProof.selector);
         treeDrop.claim(9, treeRoot, _noProof());
-        (, bytes32 recorded,) = treeDrop.claimRecord(9);
-        assertEq(recorded, treeRoot);
+        assertFalse(treeDrop.isClaimed(9));
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // claim: the public root is not a credential
+    // ---------------------------------------------------------------------------------------------
+
+    /// `MerkleProof.verify` with an empty proof is `leaf == MERKLE_ROOT`. The root is a public
+    /// constant, so `claim` refuses an empty proof: a caller who knows nothing of the tree gets
+    /// nothing, and the index stays free for a holder of a real leaf.
+    function test_ClaimRejectsRootWithEmptyProof() public {
+        vm.warp(UNLOCK_AT);
+
+        assertTrue(drop.verifyLeaf(PRODUCTION_ROOT, _noProof()));
+        vm.expectRevert(TimeLockMerkleDropH24.InvalidProof.selector);
+        vm.prank(bob);
+        drop.claim(0, PRODUCTION_ROOT, _noProof());
+        assertFalse(drop.isClaimed(0));
+
+        assertTrue(treeDrop.verifyLeaf(treeRoot, _noProof()));
+        vm.expectRevert(TimeLockMerkleDropH24.InvalidProof.selector);
+        vm.prank(bob);
+        treeDrop.claim(2, treeRoot, _noProof());
+        assertFalse(treeDrop.isClaimed(2));
+        (address nobody, bytes32 nothing, uint64 never) = treeDrop.claimRecord(2);
+        assertEq(nobody, address(0));
+        assertEq(nothing, bytes32(0));
+        assertEq(never, 0);
+
+        // The holder of leaf 2 is not pre-empted.
+        vm.prank(alice);
+        treeDrop.claim(2, leaves[2], _proof(2));
+        (address claimant, bytes32 leaf,) = treeDrop.claimRecord(2);
+        assertEq(claimant, alice);
+        assertEq(leaf, leaves[2]);
+    }
+
+    function testFuzz_ClaimRejectsRootWithEmptyProof(uint256 index, address caller, uint256 timestamp) public {
+        vm.warp(bound(timestamp, UNLOCK_AT, EXPIRES_AT - 1));
+
+        vm.expectRevert(TimeLockMerkleDropH24.InvalidProof.selector);
+        vm.prank(caller);
+        drop.claim(index, PRODUCTION_ROOT, _noProof());
+        assertFalse(drop.isClaimed(index));
+
+        vm.expectRevert(TimeLockMerkleDropH24.InvalidProof.selector);
+        vm.prank(caller);
+        treeDrop.claim(index, treeRoot, _noProof());
+        assertFalse(treeDrop.isClaimed(index));
+    }
+
+    /// No value at all passes with an empty proof, whatever the leaf.
+    function testFuzz_ClaimRejectsAnyLeafWithEmptyProof(uint256 index, bytes32 leaf, uint8 position) public {
+        vm.warp(UNLOCK_AT);
+        vm.expectRevert(TimeLockMerkleDropH24.InvalidProof.selector);
+        treeDrop.claim(index, leaf, _noProof());
+        vm.expectRevert(TimeLockMerkleDropH24.InvalidProof.selector);
+        treeDrop.claim(index, leaves[bound(uint256(position), 0, LEAF_COUNT - 1)], _noProof());
+        assertFalse(treeDrop.isClaimed(index));
+    }
+
+    /// The empty-proof refusal comes last, after the time and duplicate checks, like any bad proof.
+    function test_EmptyProofKeepsErrorOrder() public {
+        vm.warp(UNLOCK_AT - 1);
+        vm.expectRevert(TimeLockMerkleDropH24.NotYetUnlocked.selector);
+        treeDrop.claim(0, treeRoot, _noProof());
+
+        vm.warp(UNLOCK_AT);
+        treeDrop.claim(0, leaves[0], _proof(0));
+        vm.expectRevert(TimeLockMerkleDropH24.AlreadyClaimed.selector);
+        treeDrop.claim(0, treeRoot, _noProof());
+        vm.expectRevert(TimeLockMerkleDropH24.InvalidProof.selector);
+        treeDrop.claim(1, treeRoot, _noProof());
+
+        vm.warp(EXPIRES_AT);
+        vm.expectRevert(TimeLockMerkleDropH24.DropExpired.selector);
+        treeDrop.claim(1, treeRoot, _noProof());
+    }
+
+    /// The smallest tree that can be claimed from has two leaves: each proof is the other leaf.
+    function test_TwoLeafTreeIsClaimable() public {
+        bytes32[] memory pair = new bytes32[](2);
+        pair[0] = keccak256("two-leaf-a");
+        pair[1] = keccak256("two-leaf-b");
+        TimeLockMerkleDropH24 pairDrop = _deployWithRoot(MerkleTreeLib.root(pair));
+
+        vm.warp(UNLOCK_AT);
+        vm.prank(alice);
+        pairDrop.claim(0, pair[0], MerkleTreeLib.proof(pair, 0));
+        vm.prank(bob);
+        pairDrop.claim(1, pair[1], MerkleTreeLib.proof(pair, 1));
+        assertTrue(pairDrop.isClaimed(0));
+        assertTrue(pairDrop.isClaimed(1));
+    }
+
+    /// Documented limit: a tree of one leaf is its own root, so its only leaf cannot be claimed.
+    /// Such a drop would have been open to everybody anyway, the root being public.
+    function test_Documented_SingleLeafTreeCannotBeClaimed() public {
+        bytes32[] memory single = new bytes32[](1);
+        single[0] = keccak256("only-leaf");
+        TimeLockMerkleDropH24 singleDrop = _deployWithRoot(MerkleTreeLib.root(single));
+        assertEq(singleDrop.MERKLE_ROOT(), single[0]);
+        assertTrue(singleDrop.verifyLeaf(single[0], _noProof()));
+
+        vm.warp(UNLOCK_AT);
+        vm.expectRevert(TimeLockMerkleDropH24.InvalidProof.selector);
+        singleDrop.claim(0, single[0], MerkleTreeLib.proof(single, 0));
+        assertFalse(singleDrop.isClaimed(0));
     }
 
     // ---------------------------------------------------------------------------------------------
